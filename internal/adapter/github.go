@@ -40,21 +40,26 @@ func (e *apiError) Error() string {
 // GitHub's top-level message followed by each entry of its errors list, which
 // says what was refused, such as a body that is too long. An entry is an
 // object with a message, an object with only a resource, field and code, or a
-// string.
+// string; any other entry, and an errors value that is not a list, is left out,
+// so that the top-level message is always kept.
 func errorMessage(status int, data []byte) string {
 	var answer struct {
-		Message string            `json:"message"`
-		Errors  []json.RawMessage `json:"errors"`
+		Message string          `json:"message"`
+		Errors  json.RawMessage `json:"errors"`
 	}
 	if json.Unmarshal(data, &answer) != nil || answer.Message == "" {
 		// An answer that is not GitHub's JSON, such as a proxy's page.
 		return http.StatusText(status)
 	}
 	parts := []string{answer.Message}
-	for _, raw := range answer.Errors {
+	var list []json.RawMessage
+	_ = json.Unmarshal(answer.Errors, &list)
+	for _, raw := range list {
 		var text string
 		if json.Unmarshal(raw, &text) == nil {
-			parts = append(parts, text)
+			if text != "" {
+				parts = append(parts, text)
+			}
 			continue
 		}
 		var entry struct {
