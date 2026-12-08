@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Pumi Authors
+
+# Written by make build and make test.
+/bin/
+/coverage/
+
+# A go.work that joins a local clone of getpumi/pumi, for a change to both.
+/go.work
+/go.work.sum
