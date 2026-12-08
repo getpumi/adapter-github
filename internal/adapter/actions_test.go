@@ -159,3 +159,55 @@ func TestGitGetsNoTraceVariables(t *testing.T) {
 		t.Errorf("git's environment = %q, want %q", g.env, want)
 	}
 }
+
+// TestAnErrorKeepsGitHubsDetails: a refused request reports each entry of
+// GitHub's errors list, not only its top-level message, so that a person sees
+// why it was refused, such as a pull request body that is too long.
+func TestAnErrorKeepsGitHubsDetails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"message":"Validation Failed","errors":[`+
+			`{"resource":"PullRequest","code":"custom","field":"body","message":"body is too long (maximum is 65536 characters)"},`+
+			`{"resource":"PullRequest","code":"missing_field","field":"title"},`+
+			`"a plain string"],"documentation_url":"https://docs.github.com/rest"}`)
+	}))
+	t.Cleanup(srv.Close)
+	err := newClient(srv.URL, "o/r", "token").call(t.Context(), http.MethodPost, "pulls", map[string]string{}, nil)
+	if err == nil {
+		t.Fatal("the call succeeded, want an error")
+	}
+	for _, want := range []string{
+		"answered 422: Validation Failed",
+		"body is too long (maximum is 65536 characters)",
+		"PullRequest title missing_field",
+		"a plain string",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error %q does not hold %q", err, want)
+		}
+	}
+}
+
+// TestAnErrorKeepsItsMessageWhateverItsDetails: an errors value that is not
+// a list, a null entry or a body that is not JSON never loses or blurs the
+// message that the error already had.
+func TestAnErrorKeepsItsMessageWhateverItsDetails(t *testing.T) {
+	for name, tc := range map[string]struct{ body, want string }{
+		"errors is a string":  {`{"message":"Validation Failed","errors":"too long"}`, "answered 422: Validation Failed"},
+		"errors is an object": {`{"message":"Validation Failed","errors":{"a":1}}`, "answered 422: Validation Failed"},
+		"a null entry":        {`{"message":"Validation Failed","errors":[null]}`, "answered 422: Validation Failed"},
+		"not JSON":            {`<html>proxy</html>`, "answered 422: Unprocessable Entity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			err := newClient(srv.URL, "o/r", "token").call(t.Context(), http.MethodPost, "pulls", map[string]string{}, nil)
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Errorf("the error is %v, want one that ends with %q", err, tc.want)
+			}
+		})
+	}
+}
