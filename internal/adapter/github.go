@@ -70,7 +70,10 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		var answer struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(data, &answer)
+		if json.Unmarshal(data, &answer) != nil || answer.Message == "" {
+			// An answer that is not GitHub's JSON, such as a proxy's page.
+			answer.Message = http.StatusText(resp.StatusCode)
+		}
 		return &apiError{method: method, path: path, status: resp.StatusCode, message: answer.Message}
 	}
 	if out == nil {
@@ -89,7 +92,10 @@ type pull struct {
 	HTMLURL string `json:"html_url"`
 	Merged  bool   `json:"merged"`
 	Merge   string `json:"merge_commit_sha"`
-	Head    struct {
+	// MergedAt is set only when the pull request is merged. The listings of
+	// pull requests have no "merged" field, which only a single pull request has.
+	MergedAt *string `json:"merged_at"`
+	Head     struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`

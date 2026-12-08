@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Pumi Authors
+
+package adapter
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	eventsv1alpha1 "getpumi.dev/pumi/api/gen/pumi/events/v1alpha1"
+	forgev1alpha1 "getpumi.dev/pumi/api/gen/pumi/forge/v1alpha1"
+	harnessv1alpha1 "getpumi.dev/pumi/api/gen/pumi/harness/v1alpha1"
+)
+
+// githubStub serves each "METHOD path" with the handler's JSON.
+func githubStub(t *testing.T, routes map[string]func(r *http.Request) any) *action {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h, ok := routes[r.Method+" "+strings.TrimPrefix(r.URL.Path, "/repos/o/r/")]
+		if !ok {
+			http.Error(w, `{"message":"no route"}`, http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(h(r))
+	}))
+	t.Cleanup(srv.Close)
+	return &action{
+		do:  &harnessv1alpha1.ForgeAction{Trunk: "main", HeadCommit: &harnessv1alpha1.Commit{Name: "abc"}, MergeMessage: "T\n\nBody\n\nSigned-off-by: A <a@example.com>"},
+		api: newClient(srv.URL, "o/r", "token"), log: io.Discard,
+	}
+}
+
+// resultsOf returns the check results that the action reports, by name.
+func resultsOf(t *testing.T, a *action) map[string]eventsv1alpha1.CheckIngested_Result {
+	t.Helper()
+	out, err := a.checkResults(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, ok := out.(*forgev1alpha1.CheckResults)
+	if !ok {
+		t.Fatalf("the output is a %T, want CheckResults", out)
+	}
+	got := map[string]eventsv1alpha1.CheckIngested_Result{}
+	for _, r := range results.GetResults() {
+		if _, twice := got[r.GetCheck()]; twice {
+			t.Errorf("%s is reported twice", r.GetCheck())
+		}
+		got[r.GetCheck()] = r.GetResult()
+	}
+	return got
+}
+
+// TestTheWorstOfTwoChecksOfOneNameCounts: two check runs, or a check run and
+// a commit status, of one name give one result, the worst of them.
+func TestTheWorstOfTwoChecksOfOneNameCounts(t *testing.T) {
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/check-runs": func(*http.Request) any {
+			return map[string]any{"total_count": 3, "check_runs": []map[string]any{
+				{"name": "build", "status": "completed", "conclusion": "success"},
+				{"name": "build", "status": "completed", "conclusion": "failure"},
+				{"name": "ci/x", "status": "completed", "conclusion": "success"},
+			}}
+		},
+		"GET commits/abc/status": func(*http.Request) any {
+			return map[string]any{"total_count": 1, "statuses": []map[string]any{{"context": "ci/x", "state": "failure"}}}
+		},
+	})
+	got := resultsOf(t, a)
+	if got["build"] != failed || got["ci/x"] != failed {
+		t.Errorf("results = %v, want build and ci/x failed", got)
+	}
+}
+
+// TestEveryPageOfCheckRunsIsRead: the check runs of every page count, not
+// only those of the first.
+func TestEveryPageOfCheckRunsIsRead(t *testing.T) {
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/check-runs": func(r *http.Request) any {
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			var runs []map[string]any
+			for i := (page - 1) * pageSize; i < min(page*pageSize, 150); i++ {
+				c := "success"
+				if i == 120 {
+					c = "failure"
+				}
+				runs = append(runs, map[string]any{"name": fmt.Sprint("job", i), "status": "completed", "conclusion": c})
+			}
+			return map[string]any{"total_count": 150, "check_runs": runs}
+		},
+		"GET commits/abc/status": func(*http.Request) any { return map[string]any{"total_count": 0, "statuses": []any{}} },
+	})
+	got := resultsOf(t, a)
+	if len(got) != 150 || got["job120"] != failed {
+		t.Errorf("got %d results with job120 %v, want 150 with job120 failed", len(got), got["job120"])
+	}
+}
+
+// TestAMergedPullRequestOutranksAClosedOneOfTheSameHead: with no open pull
+// request, the merged one of the head commit is its pull request, not a closed
+// one of an earlier attempt.
+func TestAMergedPullRequestOutranksAClosedOneOfTheSameHead(t *testing.T) {
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			at := "2026-01-01T00:00:00Z"
+			return []map[string]any{
+				{"number": 1, "state": "closed", "base": map[string]any{"ref": "main"}},
+				{"number": 2, "state": "closed", "merged_at": at, "base": map[string]any{"ref": "main"}},
+			}
+		},
+	})
+	p, err := a.pullOfHead(t.Context())
+	if err != nil || p.Number != 2 {
+		t.Errorf("pullOfHead = %v, %v; want the merged #2", p, err)
+	}
+}
+
+// TestAMergeAskedAgainReportsTheEarlierMerge: a merge of a head commit whose
+// pull request is merged already reports that merge and does not merge again.
+func TestAMergeAskedAgainReportsTheEarlierMerge(t *testing.T) {
+	merges := 0
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			return []map[string]any{{"number": 7, "state": "closed", "merged_at": "2026-01-01T00:00:00Z", "base": map[string]any{"ref": "main"}}}
+		},
+		"GET pulls/7": func(*http.Request) any { return map[string]any{"number": 7, "merged": true, "merge_commit_sha": "def"} },
+		"PUT pulls/7/merge": func(*http.Request) any {
+			merges++
+			return map[string]any{}
+		},
+	})
+	out, err := a.merge(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := out.(*eventsv1alpha1.MergePerformed)
+	if !ok {
+		t.Fatalf("the output is a %T, want MergePerformed", out)
+	}
+	if m.GetCommit() != "def" || len(m.GetTrailers()) != 1 || merges != 0 {
+		t.Errorf("merge = %v after %d merge calls, want the commit def with the trailer and no call", m, merges)
+	}
+}
+
+// TestGitGetsNoTraceVariables: git gets none of the variables that make it
+// write its requests, whose header carries the token, to its standard error,
+// and reads no configuration of the user's or of the system's.
+func TestGitGetsNoTraceVariables(t *testing.T) {
+	g := newGit(t.TempDir(), "u", "secret", []string{"A=1", "GIT_TRACE=1", "GIT_TRACE_CURL=1", "GIT_CURL_VERBOSE=1", "GIT_TRACE_REDACT=0"})
+	if want := []string{"A=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}; !slices.Equal(g.env, want) {
+		t.Errorf("git's environment = %q, want %q", g.env, want)
+	}
+}

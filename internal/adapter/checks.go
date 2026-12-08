@@ -25,16 +25,21 @@ const (
 
 // checkResults reports every check run and every commit status of the head
 // commit, each once, by its name: a check run by its name and a commit status
-// by its context.
+// by its context. Two checks of one name, such as the same job name in two
+// workflows, are one result, and the worst of them counts: failed before
+// pending before passed.
 func (a *action) checkResults(ctx context.Context) (proto.Message, error) {
 	out := &forgev1alpha1.CheckResults{HeadCommit: a.head()}
-	seen := map[string]bool{}
+	at := map[string]*eventsv1alpha1.CheckIngested{}
 	add := func(check string, result eventsv1alpha1.CheckIngested_Result) {
-		if seen[check] {
+		if have, ok := at[check]; ok {
+			if worse(result, have.GetResult()) {
+				have.Result = result
+			}
 			return
 		}
-		seen[check] = true
-		out.Results = append(out.Results, &eventsv1alpha1.CheckIngested{Check: check, Commit: a.head(), Result: result})
+		at[check] = &eventsv1alpha1.CheckIngested{Check: check, Commit: a.head(), Result: result}
+		out.Results = append(out.Results, at[check])
 	}
 	runs, err := a.checkRuns(ctx)
 	if err != nil {
@@ -52,6 +57,13 @@ func (a *action) checkResults(ctx context.Context) (proto.Message, error) {
 	}
 	a.logf("read %d check results of %s", len(out.GetResults()), a.head())
 	return out, nil
+}
+
+// worse reports whether result a is worse than b: failed, then pending, then
+// passed.
+func worse(a, b eventsv1alpha1.CheckIngested_Result) bool {
+	rank := map[eventsv1alpha1.CheckIngested_Result]int{passed: 0, pending: 1, failed: 2}
+	return rank[a] > rank[b]
 }
 
 // checkRun is a check run as the REST API gives it.

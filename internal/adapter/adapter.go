@@ -41,8 +41,8 @@ type Config struct {
 
 // Run does the action of the invocation on stdin and writes the result to
 // stdout and the log to stderr. It returns an error, and writes no result,
-// only when it cannot read the invocation; every failure of the action is a
-// failed result.
+// only when it cannot start, read the invocation or write the result; every
+// failure of the action is a failed result.
 func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := hideEnvironment(); err != nil {
 		return fmt.Errorf("the adapter's environment, which holds the token, could not be hidden: %w", err)

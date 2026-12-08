@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -31,9 +32,26 @@ type action struct {
 }
 
 // run does the action and returns its output message.
+// objectName is the name of a git object, SHA-1 or SHA-256, which goes into
+// the API's paths as it is.
+var objectName = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// escapeRef escapes each part of the branch name ref for a path of the API,
+// keeping its slashes, as GitHub's compare takes a branch such as release/1.
+func escapeRef(ref string) string {
+	parts := strings.Split(ref, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
 func (a *action) run(ctx context.Context) (proto.Message, error) {
 	if a.do.GetHeadCommit().GetName() == "" {
 		return nil, errors.New("the action names no head commit")
+	}
+	if !objectName.MatchString(a.head()) {
+		return nil, fmt.Errorf("the head commit %q is not the name of a commit", a.head())
 	}
 	if a.do.GetTrunk() == "" {
 		return nil, errors.New("the action names no trunk")
@@ -115,7 +133,8 @@ func (a *action) openPull(ctx context.Context, branch string) (*pull, error) {
 }
 
 // pullOfHead returns the pull request into the trunk that holds the head
-// commit, an open one before one that is closed or merged.
+// commit: an open one, else a merged one, else one that is closed. A closed
+// pull request of an earlier attempt must not hide the merged one.
 func (a *action) pullOfHead(ctx context.Context) (*pull, error) {
 	var pulls []pull
 	if err := a.api.call(ctx, http.MethodGet, "commits/"+a.head()+"/pulls?per_page=100", nil, &pulls); err != nil {
@@ -130,7 +149,7 @@ func (a *action) pullOfHead(ctx context.Context) (*pull, error) {
 		if p.State == "open" {
 			return p, nil
 		}
-		if found == nil {
+		if found == nil || (found.MergedAt == nil && p.MergedAt != nil) {
 			found = p
 		}
 	}
@@ -154,7 +173,7 @@ func (a *action) headState(ctx context.Context) (proto.Message, error) {
 	var cmp struct {
 		BehindBy int `json:"behind_by"`
 	}
-	if err := a.api.call(ctx, http.MethodGet, "compare/"+url.PathEscape(a.do.GetTrunk())+"..."+a.head(), nil, &cmp); err != nil {
+	if err := a.api.call(ctx, http.MethodGet, "compare/"+escapeRef(a.do.GetTrunk())+"..."+a.head(), nil, &cmp); err != nil {
 		return nil, err
 	}
 	return &factsv1alpha1.HeadState{Change: strconv.Itoa(p.Number), Value: &factsv1alpha1.HeadState_State{
@@ -184,6 +203,9 @@ func (a *action) merge(ctx context.Context) (proto.Message, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.State != "open" {
+		return a.mergedAlready(ctx, p, message)
+	}
 	title, rest, _ := strings.Cut(message, "\n")
 	body := map[string]string{
 		"sha": a.head(), "merge_method": "squash",
@@ -201,6 +223,21 @@ func (a *action) merge(ctx context.Context) (proto.Message, error) {
 	}
 	a.logf("merged the pull request #%d as %s", p.Number, merged.SHA)
 	return &eventsv1alpha1.MergePerformed{Commit: merged.SHA, Trailers: trailers(message)}, nil
+}
+
+// mergedAlready answers a merge that is asked again: the pull request is
+// closed, and when it is merged the merge is reported once more, with the
+// trailers of the message, so that doing the action again does it once.
+func (a *action) mergedAlready(ctx context.Context, listed *pull, message string) (proto.Message, error) {
+	var p pull
+	if err := a.api.call(ctx, http.MethodGet, "pulls/"+strconv.Itoa(listed.Number), nil, &p); err != nil {
+		return nil, err
+	}
+	if !p.Merged || p.Merge == "" {
+		return nil, fmt.Errorf("the pull request #%d of the head commit %s is closed and not merged", p.Number, a.head())
+	}
+	a.logf("the pull request #%d was merged already as %s", p.Number, p.Merge)
+	return &eventsv1alpha1.MergePerformed{Commit: p.Merge, Trailers: trailers(message)}, nil
 }
 
 // trailers returns the trailers of the message's last paragraph, in order,
