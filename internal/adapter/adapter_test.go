@@ -5,6 +5,7 @@ package adapter
 
 import (
 	"bytes"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func TestACheckRunsResult(t *testing.T) {
 	}
 }
 
-func TestACommitStatussResult(t *testing.T) {
+func TestACommitStatusesResult(t *testing.T) {
 	for state, want := range map[string]eventsv1alpha1.CheckIngested_Result{
 		"success": passed, "pending": pending, "failure": failed, "error": failed,
 	} {
@@ -96,7 +97,7 @@ func TestTheTreeOfACommit(t *testing.T) {
 func TestGitGetsNeitherTheTokensVariableNorOtherGitConfiguration(t *testing.T) {
 	env := environWithout([]string{"A=1", "PUMI_T=secret", "PUMI_TX=2", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=k", "GIT_CONFIG_VALUE_0=v"}, "PUMI_T")
 	g := newGit(t.TempDir(), "https://github.com/o/r.git", "secret", env)
-	if want := []string{"A=1", "PUMI_TX=2"}; !slices.Equal(g.env, want) {
+	if want := []string{"A=1", "PUMI_TX=2", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}; !slices.Equal(g.env, want) {
 		t.Errorf("git's environment = %q, want %q", g.env, want)
 	}
 	if strings.Contains(g.header, "secret") {
@@ -144,6 +145,11 @@ func TestAnInvocationTheAdapterCannotRunFails(t *testing.T) {
 		{"no variable", &harnessv1alpha1.Invocation{Workspace: "/w", Forge: forge("o/r", "")}, "names no variable"},
 		{"empty token", &harnessv1alpha1.Invocation{Workspace: "/w", Forge: forge("o/r", "EMPTY")}, "EMPTY, which holds the token, is unset or empty"},
 		{"no workspace", &harnessv1alpha1.Invocation{Forge: forge("o/r", "T")}, "names no workspace"},
+		{"a head that is not an object name", &harnessv1alpha1.Invocation{Workspace: "/w", Forge: &harnessv1alpha1.Forge{
+			Repository: "o/r", TokenEnv: "T", Action: &harnessv1alpha1.ForgeAction{
+				Kind: harnessv1alpha1.ForgeAction_KIND_MERGE_STATUS, Trunk: "main", HeadCommit: &harnessv1alpha1.Commit{Name: "../pulls/1"},
+			},
+		}}, "is not the name of a commit"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if log := failedRun(t, c.inv, env); !strings.Contains(log, c.want) {

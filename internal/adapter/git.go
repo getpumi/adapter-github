@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // remoteName is the remote that the adapter's git commands name. Its URL and
@@ -33,11 +35,27 @@ func newGit(dir, remote, token string, env []string) *gitRepo {
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	kept := make([]string, 0, len(env))
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") && !strings.HasPrefix(kv, "GIT_CONFIG_KEY_") && !strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
+		if !dropped(kv) {
 			kept = append(kept, kv)
 		}
 	}
+	// git reads no configuration of the user's or of the system's, such as a
+	// url.<base>.insteadOf that would send the token's header elsewhere.
+	kept = append(kept, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	return &gitRepo{dir: dir, remote: remote, header: "Authorization: Basic " + basic, env: kept}
+}
+
+// dropped reports whether git must not get the environment entry kv: the
+// configuration that the adapter sets itself, and the variables that make git
+// write its requests, whose header carries the token, to its standard error,
+// which the adapter puts in its log and its errors.
+func dropped(kv string) bool {
+	for _, prefix := range []string{"GIT_CONFIG_COUNT=", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_TRACE", "GIT_CURL_VERBOSE=", "GIT_CONFIG_GLOBAL=", "GIT_CONFIG_SYSTEM=", "GIT_CONFIG_NOSYSTEM="} {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // run runs cmd, a git command with constant arguments, in the repository,
@@ -51,6 +69,9 @@ func (g *gitRepo) run(cmd *exec.Cmd, config [][2]string, stdin []byte) (string, 
 		env = append(env, "GIT_CONFIG_KEY_"+n+"="+kv[0], "GIT_CONFIG_VALUE_"+n+"="+kv[1])
 	}
 	cmd.Env = env
+	// A process that git started, such as its remote helper, can hold the
+	// output open after git ends; Wait stops waiting for it after this.
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
