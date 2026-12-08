@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,47 @@ type apiError struct {
 
 func (e *apiError) Error() string {
 	return fmt.Sprintf("%s %s answered %d: %s", e.method, e.path, e.status, e.message)
+}
+
+// errorMessage returns the message of an answer that is not a success:
+// GitHub's top-level message followed by each entry of its errors list, which
+// says what was refused, such as a body that is too long. An entry is an
+// object with a message, an object with only a resource, field and code, or a
+// string.
+func errorMessage(status int, data []byte) string {
+	var answer struct {
+		Message string            `json:"message"`
+		Errors  []json.RawMessage `json:"errors"`
+	}
+	if json.Unmarshal(data, &answer) != nil || answer.Message == "" {
+		// An answer that is not GitHub's JSON, such as a proxy's page.
+		return http.StatusText(status)
+	}
+	parts := []string{answer.Message}
+	for _, raw := range answer.Errors {
+		var text string
+		if json.Unmarshal(raw, &text) == nil {
+			parts = append(parts, text)
+			continue
+		}
+		var entry struct {
+			Resource string `json:"resource"`
+			Field    string `json:"field"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+		}
+		if json.Unmarshal(raw, &entry) != nil {
+			continue
+		}
+		if entry.Message != "" {
+			parts = append(parts, entry.Message)
+			continue
+		}
+		if words := strings.Fields(entry.Resource + " " + entry.Field + " " + entry.Code); len(words) > 0 {
+			parts = append(parts, strings.Join(words, " "))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // call sends a request about the repository, with in as its JSON body when
@@ -67,14 +109,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		var answer struct {
-			Message string `json:"message"`
-		}
-		if json.Unmarshal(data, &answer) != nil || answer.Message == "" {
-			// An answer that is not GitHub's JSON, such as a proxy's page.
-			answer.Message = http.StatusText(resp.StatusCode)
-		}
-		return &apiError{method: method, path: path, status: resp.StatusCode, message: answer.Message}
+		return &apiError{method: method, path: path, status: resp.StatusCode, message: errorMessage(resp.StatusCode, data)}
 	}
 	if out == nil {
 		return nil
