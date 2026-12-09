@@ -34,8 +34,11 @@ type lineComment struct {
 	StartLine         *int32 `json:"start_line"`
 	OriginalLine      *int32 `json:"original_line"`
 	OriginalStartLine *int32 `json:"original_start_line"`
-	Body              string `json:"body"`
-	DiffHunk          string `json:"diff_hunk"`
+	// Side is LEFT for a comment on the old file's lines and RIGHT for one
+	// on the new file's lines.
+	Side     string `json:"side"`
+	Body     string `json:"body"`
+	DiffHunk string `json:"diff_hunk"`
 }
 
 // reviewStates are the states of the REST API's reviews. A review that is
@@ -101,23 +104,29 @@ func (c lineComment) output() *eventsv1alpha1.ApprovalRecorded_LineComment {
 	}
 	return &eventsv1alpha1.ApprovalRecorded_LineComment{
 		Id: strconv.FormatInt(c.ID, 10), Path: c.Path, Line: l, StartLine: s,
-		Lines: commentedLines(c.DiffHunk, s, l), Body: c.Body, Author: c.User.Login,
+		Lines: commentedLines(c.DiffHunk, c.Side, s, l), Body: c.Body, Author: c.User.Login,
 	}
 }
 
 // commentedLines returns the text of the lines that a comment names, from
 // start to line, or line alone when start is 0. GitHub's diff hunk of a
-// comment ends at its last line, so they are the hunk's last lines, without
-// the prefix of each diff line and never the hunk's header or a line that
+// comment ends at its last line, so they are the hunk's last lines of the
+// comment's side: for side LEFT the old file's, without the added lines, and
+// otherwise the new file's, without the removed lines. They come without the
+// prefix of each diff line and never with the hunk's header or a line that
 // says a file has no newline at its end.
-func commentedLines(hunk string, start, line int32) string {
+func commentedLines(hunk, side string, start, line int32) string {
 	n := 1
 	if start > 0 && line >= start {
 		n = int(line-start) + 1
 	}
+	other := "-"
+	if side == "LEFT" {
+		other = "+"
+	}
 	var body []string
 	for _, l := range strings.Split(hunk, "\n") {
-		if strings.HasPrefix(l, "@@") || strings.HasPrefix(l, `\`) {
+		if strings.HasPrefix(l, "@@") || strings.HasPrefix(l, `\`) || strings.HasPrefix(l, other) {
 			continue
 		}
 		body = append(body, l)

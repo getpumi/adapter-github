@@ -4,6 +4,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -24,7 +25,7 @@ func TestTheLinesOfALineComment(t *testing.T) {
 		{"@@ -7 +7 @@\n+var seventh = 7", 5, 7, "var seventh = 7"},
 		{"", 0, 1, ""},
 	} {
-		if got := commentedLines(c.hunk, c.start, c.line); got != c.want {
+		if got := commentedLines(c.hunk, "RIGHT", c.start, c.line); got != c.want {
 			t.Errorf("commentedLines(%q, %d, %d) = %q, want %q", c.hunk, c.start, c.line, got, c.want)
 		}
 	}
@@ -93,5 +94,30 @@ func TestEveryReviewOfEveryPageIsRead(t *testing.T) {
 	c := last.GetComments()
 	if len(c) != 1 || c[0].GetLine() != 3 || c[0].GetLines() != "z" || c[0].GetPath() != "a.go" || c[0].GetId() != "5119" {
 		t.Errorf("the last review's comments are %v, want 5119 on line 3 of a.go with \"z\"", c)
+	}
+}
+
+// TestTheLinesOfACommentAreOfItsSide: a comment on the new file's lines
+// (side RIGHT) names no removed line, and one on the old file's lines (side
+// LEFT) names no added line, also when the hunk mixes them; an outdated
+// comment gives the lines of its original side.
+func TestTheLinesOfACommentAreOfItsSide(t *testing.T) {
+	for _, c := range []struct{ name, json, want string }{
+		{"right", `{"id":1,"path":"a.go","side":"RIGHT","start_side":"RIGHT","line":3,"start_line":2,` +
+			`"diff_hunk":"@@ -1,4 +1,4 @@\n a\n-old1\n+new1\n-old2\n+new2"}`, "new1\nnew2"},
+		{"left", `{"id":2,"path":"a.go","side":"LEFT","start_side":"LEFT","line":3,"start_line":2,` +
+			`"diff_hunk":"@@ -1,4 +1,4 @@\n a\n-old1\n+new1\n-old2"}`, "old1\nold2"},
+		{"outdated left", `{"id":3,"path":"a.go","side":"LEFT","start_side":"LEFT","line":null,"original_line":3,"original_start_line":2,` +
+			`"diff_hunk":"@@ -1,4 +1,4 @@\n a\n-old1\n+new1\n-old2"}`, "old1\nold2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var l lineComment
+			if err := json.Unmarshal([]byte(c.json), &l); err != nil {
+				t.Fatal(err)
+			}
+			if got := l.output().GetLines(); got != c.want {
+				t.Errorf("the lines are %q, want %q", got, c.want)
+			}
+		})
 	}
 }
