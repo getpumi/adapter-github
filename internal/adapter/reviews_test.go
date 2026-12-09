@@ -121,3 +121,32 @@ func TestTheLinesOfACommentAreOfItsSide(t *testing.T) {
 		})
 	}
 }
+
+// TestAPendingReviewIsNotReported: a pending review, which only its author
+// sees and which GitHub has not submitted, is left out.
+func TestAPendingReviewIsNotReported(t *testing.T) {
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			return []map[string]any{{"number": 7, "state": "open", "base": map[string]any{"ref": "main"}}}
+		},
+		"GET pulls/7/reviews": func(*http.Request) any {
+			return []map[string]any{
+				{"id": 1, "user": map[string]any{"login": "u"}, "state": "PENDING", "body": "draft", "commit_id": "abc"},
+				{"id": 2, "user": map[string]any{"login": "u"}, "state": "APPROVED", "body": "ok", "commit_id": "abc"},
+			}
+		},
+		"GET pulls/7/reviews/1/comments": func(*http.Request) any { return []map[string]any{} },
+		"GET pulls/7/reviews/2/comments": func(*http.Request) any { return []map[string]any{} },
+	})
+	out, err := a.reviews(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := out.(*forgev1alpha1.Reviews)
+	if !ok {
+		t.Fatalf("the output is a %T, want Reviews", out)
+	}
+	if len(got.GetReviews()) != 1 || got.GetReviews()[0].GetId() != "2" {
+		t.Errorf("the reviews are %v, want only the approval 2", got.GetReviews())
+	}
+}

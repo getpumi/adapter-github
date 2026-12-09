@@ -146,3 +146,45 @@ func TestATokenWithoutAUserGetsAnErrorThatSaysSo(t *testing.T) {
 		}
 	}
 }
+
+// TestTheAdaptersCommentWithAnotherFirstLineIsNotTheComment: an earlier
+// comment of the token's own user whose first line is not the body's is
+// another comment, so the body is posted.
+func TestTheAdaptersCommentWithAnotherFirstLineIsNotTheComment(t *testing.T) {
+	a, posted := commentStub(t, []map[string]any{
+		{"id": 2, "user": map[string]any{"login": "pumi-bot"}, "body": "Proposed follow-ups of the plan q\n\nNothing is proposed.", "html_url": "https://x/2"},
+	})
+	c := commentOf(t, a)
+	if len(*posted) != 1 || (*posted)[0] != a.do.GetBody() {
+		t.Errorf("posted %q, want the body once", *posted)
+	}
+	if c.GetId() != "900" {
+		t.Errorf("the output is %v, want the posted comment 900", c)
+	}
+}
+
+// TestAnEmptyLoginOfTheTokensUserIsAnError: GET /user that gives no login
+// names no user whose comments count, so the action fails and posts nothing.
+func TestAnEmptyLoginOfTheTokensUserIsAnError(t *testing.T) {
+	var posted []string
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			return []map[string]any{{"number": 7, "state": "open", "base": map[string]any{"ref": "main"}}}
+		},
+		"GET issues/7/comments": func(*http.Request) any {
+			return []map[string]any{{"id": 1, "user": map[string]any{"login": ""}, "body": "Other", "html_url": "https://x/1"}}
+		},
+		"GET /user": func(*http.Request) any { return map[string]any{"login": ""} },
+		"POST issues/7/comments": func(*http.Request) any {
+			posted = append(posted, "posted")
+			return map[string]any{"id": 900}
+		},
+	})
+	a.do.Body = "Proposed follow-ups of the plan p"
+	if _, err := a.comment(t.Context()); err == nil {
+		t.Error("comment succeeded with no login from GET /user, want an error")
+	}
+	if len(posted) != 0 {
+		t.Errorf("posted %d comments, want none", len(posted))
+	}
+}
