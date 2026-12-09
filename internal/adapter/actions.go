@@ -265,16 +265,15 @@ func (a *action) publishDecision(ctx context.Context, commit string) error {
 // keepStart creates refs/pumi/start on the forge at the action's start when
 // the forge has none, and never moves it (decisions 0540 and 0553). An action
 // that gives no start changes nothing. The start is a commit of the trunk, so
-// the trunk is fetched first, for the push to have its objects.
+// when the forge has no start the trunk is fetched before the push, for the
+// push to have its objects; a start that the forge has needs no fetch.
 func (a *action) keepStart(ctx context.Context) error {
 	start := a.do.GetStart()
 	if start == "" {
 		return nil
 	}
-	if err := a.git.fetchTrunk(ctx, a.do.GetTrunk()); err != nil {
-		return err
-	}
-	if err := a.git.keepStart(ctx, start); err != nil {
+	fetch := func(ctx context.Context) error { return a.git.fetchTrunk(ctx, a.do.GetTrunk()) }
+	if err := a.git.keepStart(ctx, start, fetch); err != nil {
 		return fmt.Errorf("cannot create %s on the forge at %s: %w", startRef, start, err)
 	}
 	a.logf("the forge has %s", startRef)

@@ -225,14 +225,21 @@ const startRef = "refs/pumi/start"
 // forge has no such ref, and never moves one that it has (decision 0553). The
 // commit must be in the workspace's repository. The push names the ref with an
 // empty lease, so that the forge's ref is created and never replaced, also
-// when another push creates it between the list and the push.
-func (g *gitRepo) keepStart(ctx context.Context, start string) error {
+// when another push creates it between the list and the push. When prepare is
+// not nil, it runs only when the ref must be created, before the push, such as
+// to fetch the objects that the push needs.
+func (g *gitRepo) keepStart(ctx context.Context, start string, prepare func(context.Context) error) error {
 	if !objectName.MatchString(start) {
 		return fmt.Errorf("the start %q is not the name of a commit", start)
 	}
 	held, err := g.startOnForge(ctx)
 	if err != nil || held {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(ctx); err != nil {
+			return err
+		}
 	}
 	push := exec.CommandContext(ctx, "git", "push", "--no-verify", "--quiet", "--force-with-lease="+startRef+":", remoteName)
 	_, pushErr := g.run(push, g.remoteConfig("push", start+":"+startRef), nil)
