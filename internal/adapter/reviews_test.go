@@ -150,3 +150,44 @@ func TestAPendingReviewIsNotReported(t *testing.T) {
 		t.Errorf("the reviews are %v, want only the approval 2", got.GetReviews())
 	}
 }
+
+// TestACommentOnAWholeFileGoesIntoTheReviewsBody: a review comment on a whole
+// file has no line, so it is added to the body of its review with its path,
+// and only the comments on lines are line comments.
+func TestACommentOnAWholeFileGoesIntoTheReviewsBody(t *testing.T) {
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			return []map[string]any{{"number": 7, "state": "open", "base": map[string]any{"ref": "main"}}}
+		},
+		"GET pulls/7/reviews": func(*http.Request) any {
+			return []map[string]any{{"id": 1, "user": map[string]any{"login": "u"}, "state": "CHANGES_REQUESTED",
+				"body": "Please fix", "commit_id": "abc", "html_url": "https://x/1"}}
+		},
+		"GET pulls/7/reviews/1/comments": func(*http.Request) any {
+			return []map[string]any{
+				{"id": 2, "user": map[string]any{"login": "u"}, "path": "doc.md", "subject_type": "file",
+					"line": nil, "original_line": nil, "body": "Split this file"},
+				{"id": 3, "user": map[string]any{"login": "u"}, "path": "a.go", "side": "RIGHT", "line": 1,
+					"body": "Rename", "diff_hunk": "@@ -0,0 +1 @@\n+x"},
+			}
+		},
+	})
+	out, err := a.reviews(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviews, ok := out.(*forgev1alpha1.Reviews)
+	if !ok {
+		t.Fatalf("the output is a %T, want Reviews", out)
+	}
+	got := reviews.GetReviews()
+	if len(got) != 1 {
+		t.Fatalf("the reviews are %v, want one", got)
+	}
+	if want := "Please fix\n\nOn `doc.md`: Split this file"; got[0].GetBody() != want {
+		t.Errorf("the review's body is %q, want %q", got[0].GetBody(), want)
+	}
+	if c := got[0].GetComments(); len(c) != 1 || c[0].GetId() != "3" || c[0].GetLine() != 1 {
+		t.Errorf("the line comments are %v, want only 3 on line 1", c)
+	}
+}

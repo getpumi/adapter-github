@@ -41,6 +41,13 @@ type lineComment struct {
 	DiffHunk string `json:"diff_hunk"`
 }
 
+// onFile reports whether c is a comment on a whole file, which has no line,
+// current or original. Pumi's line comments name a line, so the comment goes
+// into its review's body with its path instead.
+func (c lineComment) onFile() bool {
+	return c.Line == nil && c.OriginalLine == nil
+}
+
 // reviewStates are the states of the REST API's reviews. A review that is
 // pending, which only its author sees, has none.
 var reviewStates = map[string]forgev1alpha1.Reviews_Review_State{
@@ -80,6 +87,10 @@ func (a *action) reviews(ctx context.Context) (proto.Message, error) {
 			Id: id, Login: r.User.Login, State: state, Body: r.Body, Commit: r.CommitID, Url: r.URL,
 		}
 		for _, c := range comments {
+			if c.onFile() {
+				item.Body = strings.TrimLeft(item.GetBody()+"\n\nOn `"+c.Path+"`: "+c.Body, "\n")
+				continue
+			}
 			item.Comments = append(item.Comments, c.output())
 		}
 		out.Reviews = append(out.Reviews, item)
