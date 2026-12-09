@@ -106,6 +106,9 @@ func (a *action) push(ctx context.Context) (proto.Message, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := a.keepStart(ctx); err != nil {
+		return nil, err
+	}
 	return &forgev1alpha1.PullRequest{Id: strconv.Itoa(p.Number), Url: p.HTMLURL, Branch: branch, HeadCommit: a.head()}, nil
 }
 
@@ -227,6 +230,9 @@ func (a *action) merge(ctx context.Context) (proto.Message, error) {
 	if err := a.publishDecision(ctx, merged.SHA); err != nil {
 		return nil, err
 	}
+	if err := a.keepStart(ctx); err != nil {
+		return nil, err
+	}
 	return &eventsv1alpha1.MergePerformed{Commit: merged.SHA, Trailers: trailers(message)}, nil
 }
 
@@ -252,6 +258,25 @@ func (a *action) publishDecision(ctx context.Context, commit string) error {
 	return nil
 }
 
+// keepStart creates refs/pumi/start on the forge at the action's start when
+// the forge has none, and never moves it (decisions 0540 and 0553). An action
+// that gives no start changes nothing. The start is a commit of the trunk, so
+// the trunk is fetched first, for the push to have its objects.
+func (a *action) keepStart(ctx context.Context) error {
+	start := a.do.GetStart()
+	if start == "" {
+		return nil
+	}
+	if err := a.git.fetchTrunk(ctx, a.do.GetTrunk()); err != nil {
+		return err
+	}
+	if err := a.git.keepStart(ctx, start); err != nil {
+		return fmt.Errorf("cannot create %s on the forge at %s: %w", startRef, start, err)
+	}
+	a.logf("the forge has %s", startRef)
+	return nil
+}
+
 // mergedAlready answers a merge that is asked again: the pull request is
 // closed, and when it is merged the merge is reported once more, with the
 // trailers of the message, so that doing the action again does it once.
@@ -265,6 +290,9 @@ func (a *action) mergedAlready(ctx context.Context, listed *pull, message string
 	}
 	a.logf("the pull request #%d was merged already as %s", p.Number, p.Merge)
 	if err := a.publishDecision(ctx, p.Merge); err != nil {
+		return nil, err
+	}
+	if err := a.keepStart(ctx); err != nil {
 		return nil, err
 	}
 	return &eventsv1alpha1.MergePerformed{Commit: p.Merge, Trailers: trailers(message)}, nil

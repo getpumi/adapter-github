@@ -216,3 +216,49 @@ func (g *gitRepo) publishNoteOnce(ctx context.Context, commit, text string) erro
 	_, err = g.run(push, g.remoteConfig("push", notesRef+":"+notesRef), nil)
 	return err
 }
+
+// startRef is the ref of the forge that holds the start of the trunk check
+// (decision 0540).
+const startRef = "refs/pumi/start"
+
+// keepStart makes refs/pumi/start on the forge name the commit start when the
+// forge has no such ref, and never moves one that it has (decision 0553). The
+// commit must be in the workspace's repository. The push names the ref with an
+// empty lease, so that the forge's ref is created and never replaced, also
+// when another push creates it between the list and the push.
+func (g *gitRepo) keepStart(ctx context.Context, start string) error {
+	if !objectName.MatchString(start) {
+		return fmt.Errorf("the start %q is not the name of a commit", start)
+	}
+	held, err := g.startOnForge(ctx)
+	if err != nil || held {
+		return err
+	}
+	push := exec.CommandContext(ctx, "git", "push", "--no-verify", "--quiet", "--force-with-lease="+startRef+":", remoteName)
+	_, pushErr := g.run(push, g.remoteConfig("push", start+":"+startRef), nil)
+	if pushErr == nil {
+		return nil
+	}
+	// A refused push is fine when the forge has the ref now.
+	if held, err := g.startOnForge(ctx); err != nil || !held {
+		return pushErr
+	}
+	return nil
+}
+
+// startOnForge reports whether the forge has refs/pumi/start.
+func (g *gitRepo) startOnForge(ctx context.Context) (bool, error) {
+	// git reads the remote's refspec also for ls-remote, so it gets the one of
+	// a fetch of the ref.
+	list := exec.CommandContext(ctx, "git", "ls-remote", remoteName, startRef)
+	out, err := g.run(list, g.remoteConfig("fetch", startRef+":"+startRef), nil)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if _, ref, _ := strings.Cut(line, "\t"); ref == startRef {
+			return true, nil
+		}
+	}
+	return false, nil
+}
