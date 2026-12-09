@@ -115,3 +115,59 @@ func (g *gitRepo) push(ctx context.Context, commit, branch string) error {
 	_, err := g.run(cmd, g.remoteConfig("push", "+"+commit+":refs/heads/"+branch), nil)
 	return err
 }
+
+// notesRef is the notes ref that holds Pumi's merge decisions (decision
+// 0526), on the forge and in the workspace.
+const notesRef = "refs/notes/pumi"
+
+// fetchedNotes is where a fetch of the forge's notes puts them, and
+// noteObject and noteBlob are the refs that name the object a note is of and
+// the note's text, so that the notes commands' arguments stay constant.
+const (
+	fetchedNotes = "refs/pumi/forge/notes/"
+	noteObject   = "refs/pumi/forge/note-object"
+	noteBlob     = "refs/pumi/forge/note-blob"
+)
+
+// publishNote makes text, exactly, the note of the commit in refs/notes/pumi
+// on the forge, on top of the notes the forge has, and pushes it. The commit
+// must be in the workspace's repository. It writes nothing when the forge's
+// note of the commit is text already.
+func (g *gitRepo) publishNote(ctx context.Context, commit, text string) error {
+	fetch := exec.CommandContext(ctx, "git", "fetch", "--no-tags", "--quiet", remoteName)
+	if _, err := g.run(fetch, g.remoteConfig("fetch", "+refs/notes/*:"+fetchedNotes+"*"), nil); err != nil {
+		return err
+	}
+	blob, err := g.run(exec.CommandContext(ctx, "git", "hash-object", "-w", "--stdin"), nil, []byte(text))
+	if err != nil {
+		return err
+	}
+	// The workspace's notes start from the forge's, or from none.
+	base, err := g.run(exec.CommandContext(ctx, "git", "for-each-ref", "--format=%(objectname)", fetchedNotes+"pumi"), nil, nil)
+	if err != nil {
+		return err
+	}
+	updates := "update " + noteObject + " " + commit + "\nupdate " + noteBlob + " " + blob + "\n"
+	if base == "" {
+		updates += "delete " + notesRef + "\n"
+	} else {
+		updates += "update " + notesRef + " " + base + "\n"
+	}
+	if _, err := g.run(exec.CommandContext(ctx, "git", "update-ref", "--stdin"), nil, []byte(updates)); err != nil {
+		return err
+	}
+	shown, err := g.run(exec.CommandContext(ctx, "git", "notes", "--ref="+notesRef, "list", noteObject), nil, nil)
+	if err == nil && shown == blob {
+		return nil
+	}
+	// git notes add -C stores the blob as it is, with no newline added; the
+	// notes commit needs an author, and the adapter reads no configuration.
+	identity := [][2]string{{"user.name", "Pumi"}, {"user.email", "pumi@pumi.invalid"}}
+	add := exec.CommandContext(ctx, "git", "notes", "--ref="+notesRef, "add", "-f", "-C", noteBlob, noteObject)
+	if _, err := g.run(add, identity, nil); err != nil {
+		return err
+	}
+	push := exec.CommandContext(ctx, "git", "push", "--no-verify", "--quiet", remoteName)
+	_, err = g.run(push, g.remoteConfig("push", notesRef+":"+notesRef), nil)
+	return err
+}

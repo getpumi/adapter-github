@@ -222,7 +222,32 @@ func (a *action) merge(ctx context.Context) (proto.Message, error) {
 		return nil, fmt.Errorf("GitHub did not report the merge of the pull request #%d", p.Number)
 	}
 	a.logf("merged the pull request #%d as %s", p.Number, merged.SHA)
+	if err := a.publishDecision(ctx, merged.SHA); err != nil {
+		return nil, err
+	}
 	return &eventsv1alpha1.MergePerformed{Commit: merged.SHA, Trailers: trailers(message)}, nil
+}
+
+// publishDecision publishes the decision that allowed the merge as the note
+// of the merge commit in refs/notes/pumi on the forge, byte for byte
+// (decision 0526, approved-merge AMG-006). A merge that names no decision
+// publishes none. A merge done again publishes it again, so that a merge
+// whose note was not pushed gets it.
+func (a *action) publishDecision(ctx context.Context, commit string) error {
+	if a.do.GetDecision() == "" {
+		return nil
+	}
+	if !objectName.MatchString(commit) {
+		return fmt.Errorf("the merge commit %q is not the name of a commit", commit)
+	}
+	if err := a.git.fetchTrunk(ctx, a.do.GetTrunk()); err != nil {
+		return err
+	}
+	if err := a.git.publishNote(ctx, commit, a.do.GetDecision()); err != nil {
+		return fmt.Errorf("cannot publish the decision as the note of the merge commit %s: %w", commit, err)
+	}
+	a.logf("published the decision as the note of %s in refs/notes/pumi", commit)
+	return nil
 }
 
 // mergedAlready answers a merge that is asked again: the pull request is
@@ -237,6 +262,9 @@ func (a *action) mergedAlready(ctx context.Context, listed *pull, message string
 		return nil, fmt.Errorf("the pull request #%d of the head commit %s is closed and not merged", p.Number, a.head())
 	}
 	a.logf("the pull request #%d was merged already as %s", p.Number, p.Merge)
+	if err := a.publishDecision(ctx, p.Merge); err != nil {
+		return nil, err
+	}
 	return &eventsv1alpha1.MergePerformed{Commit: p.Merge, Trailers: trailers(message)}, nil
 }
 
