@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -16,14 +17,27 @@ import (
 
 // client calls the REST API of one repository.
 type client struct {
+	root  string
 	base  string
 	token string
 	http  *http.Client
 }
 
 func newClient(api, repository, token string) *client {
-	return &client{base: api + "/repos/" + repository + "/", token: token, http: &http.Client{Timeout: time.Minute}}
+	return &client{root: api, base: api + "/repos/" + repository + "/", token: token, http: &http.Client{Timeout: time.Minute}}
 }
+
+// user is a user as the REST API gives it, such as the author of a review
+// or a comment, or the token's own user.
+type user struct {
+	Login string `json:"login"`
+}
+
+// arrayPage is a page of a list that the REST API gives as a JSON array,
+// without a total, so that only a short page ends the list.
+type arrayPage[T any] []T
+
+func (p arrayPage[T]) list() ([]T, int) { return p, math.MaxInt }
 
 // apiError is an answer of the REST API that is not a success.
 type apiError struct {
@@ -82,9 +96,21 @@ func errorMessage(status int, data []byte) string {
 	return strings.Join(parts, "; ")
 }
 
-// call sends a request about the repository, with in as its JSON body when
-// it is not nil, and reads a successful answer's JSON into out.
+// call sends a request about the repository, at path below the repository's
+// URL, with in as its JSON body when it is not nil, and reads a successful
+// answer's JSON into out.
 func (c *client) call(ctx context.Context, method, path string, in, out any) error {
+	return c.send(ctx, method, c.base+path, path, in, out)
+}
+
+// callRoot sends a request at path below the API's root, such as /user,
+// which is about no repository, as call does.
+func (c *client) callRoot(ctx context.Context, method, path string, in, out any) error {
+	return c.send(ctx, method, c.root+path, path, in, out)
+}
+
+// send sends a request to the URL at, whose path an error names as path.
+func (c *client) send(ctx context.Context, method, at, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -93,7 +119,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, at, body)
 	if err != nil {
 		return err
 	}

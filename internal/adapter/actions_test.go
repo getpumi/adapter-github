@@ -262,3 +262,33 @@ func TestAMergeAskedAgainPublishesTheDecisionOnce(t *testing.T) {
 		t.Errorf("refs/notes/pumi has %s commits after the merge was asked twice, want 1", commits)
 	}
 }
+
+// TestAMergeAskedAgainCreatesTheStart: a merge asked again, of a pull request
+// that an earlier attempt merged, creates refs/pumi/start on the forge at the
+// action's start when the forge has none.
+func TestAMergeAskedAgainCreatesTheStart(t *testing.T) {
+	ctx := t.Context()
+	remote, work, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	gitIn(t, exec.CommandContext(ctx, "git", "init", "--quiet", "--bare", "--initial-branch=main"), remote)
+	gitIn(t, exec.CommandContext(ctx, "git", "init", "--quiet"), work)
+	gitIn(t, exec.CommandContext(ctx, "git", "commit", "--quiet", "--allow-empty", "-m", "merged"), work)
+	merge := strings.TrimSpace(gitIn(t, exec.CommandContext(ctx, "git", "rev-parse", "HEAD"), work))
+	gitIn(t, exec.CommandContext(ctx, "git", "push", "--quiet", "forge", "HEAD:refs/heads/main"), work,
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=remote.forge.url", "GIT_CONFIG_VALUE_0="+remote)
+	gitIn(t, exec.CommandContext(ctx, "git", "init", "--quiet"), workspace)
+
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			return []map[string]any{{"number": 7, "state": "closed", "merged_at": "2026-01-01T00:00:00Z", "base": map[string]any{"ref": "main"}}}
+		},
+		"GET pulls/7": func(*http.Request) any { return map[string]any{"number": 7, "merged": true, "merge_commit_sha": merge} },
+	})
+	a.do.Start = merge
+	a.git = newGit(workspace, remote, "token", os.Environ())
+	if _, err := a.merge(ctx); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if got := startOn(t, remote); got != merge {
+		t.Errorf("refs/pumi/start on the forge names %q, want %s", got, merge)
+	}
+}
