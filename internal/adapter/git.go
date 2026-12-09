@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -113,5 +114,91 @@ func (g *gitRepo) fetchTrunk(ctx context.Context, trunk string) error {
 func (g *gitRepo) push(ctx context.Context, commit, branch string) error {
 	cmd := exec.CommandContext(ctx, "git", "push", "--no-verify", "--quiet", remoteName)
 	_, err := g.run(cmd, g.remoteConfig("push", "+"+commit+":refs/heads/"+branch), nil)
+	return err
+}
+
+// notesRef is the notes ref that holds Pumi's merge decisions (decision
+// 0526), on the forge and in the workspace.
+const notesRef = "refs/notes/pumi"
+
+// fetchedNotes is where a fetch of the forge's notes puts them, and
+// noteObject and noteBlob are the refs that name the object a note is of and
+// the note's text, so that the notes commands' arguments stay constant.
+const (
+	fetchedNotes = "refs/pumi/forge/notes/"
+	noteObject   = "refs/pumi/forge/note-object"
+	noteBlob     = "refs/pumi/forge/note-blob"
+)
+
+// errAnotherNote is the error of a note that the forge has already for the
+// commit, with other text: a published decision is not replaced.
+var errAnotherNote = errors.New("the adapter does not replace a published decision")
+
+// publishNote makes text, exactly, the note of the commit in refs/notes/pumi
+// on the forge, on top of the notes the forge has, and pushes it. The commit
+// must be in the workspace's repository. It writes nothing when the forge's
+// note of the commit is text already, and fails when it is other text.
+// Another merge's note can reach the forge between the fetch and the push,
+// which the forge then refuses; a new attempt builds on that note.
+func (g *gitRepo) publishNote(ctx context.Context, commit, text string) error {
+	var err error
+	for range 3 {
+		if err = g.publishNoteOnce(ctx, commit, text); err == nil || errors.Is(err, errAnotherNote) {
+			return err
+		}
+	}
+	return err
+}
+
+// publishNoteOnce is one attempt of publishNote.
+func (g *gitRepo) publishNoteOnce(ctx context.Context, commit, text string) error {
+	// The fetch names every notes ref, because a fetch of refs/notes/pumi
+	// alone fails on a forge that has no notes yet.
+	fetch := exec.CommandContext(ctx, "git", "fetch", "--no-tags", "--quiet", remoteName)
+	if _, err := g.run(fetch, g.remoteConfig("fetch", "+refs/notes/*:"+fetchedNotes+"*"), nil); err != nil {
+		return err
+	}
+	blob, err := g.run(exec.CommandContext(ctx, "git", "hash-object", "-w", "--stdin"), nil, []byte(text))
+	if err != nil {
+		return err
+	}
+	// The workspace's notes start from the forge's, or from none.
+	base, err := g.run(exec.CommandContext(ctx, "git", "for-each-ref", "--format=%(objectname)", fetchedNotes+"pumi"), nil, nil)
+	if err != nil {
+		return err
+	}
+	updates := "update " + noteObject + " " + commit + "\nupdate " + noteBlob + " " + blob + "\n"
+	if base == "" {
+		updates += "delete " + notesRef + "\n"
+	} else {
+		updates += "update " + notesRef + " " + base + "\n"
+	}
+	if _, err := g.run(exec.CommandContext(ctx, "git", "update-ref", "--stdin"), nil, []byte(updates)); err != nil {
+		return err
+	}
+	// Each line of the list is a note's blob and the object it is of.
+	list, err := g.run(exec.CommandContext(ctx, "git", "notes", "--ref="+notesRef, "list"), nil, nil)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(list, "\n") {
+		note, object, _ := strings.Cut(line, " ")
+		switch {
+		case object != commit:
+		case note == blob:
+			return nil
+		default:
+			return fmt.Errorf("the forge has another note of %s in %s: %w", commit, notesRef, errAnotherNote)
+		}
+	}
+	// git notes add -C stores the blob as it is, with no newline added; the
+	// notes commit needs an author, and the adapter reads no configuration.
+	identity := [][2]string{{"user.name", "Pumi"}, {"user.email", "pumi@pumi.invalid"}}
+	add := exec.CommandContext(ctx, "git", "notes", "--ref="+notesRef, "add", "-C", noteBlob, noteObject)
+	if _, err := g.run(add, identity, nil); err != nil {
+		return err
+	}
+	push := exec.CommandContext(ctx, "git", "push", "--no-verify", "--quiet", remoteName)
+	_, err = g.run(push, g.remoteConfig("push", notesRef+":"+notesRef), nil)
 	return err
 }

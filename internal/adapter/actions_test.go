@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,5 +210,55 @@ func TestAnErrorKeepsItsMessageWhateverItsDetails(t *testing.T) {
 				t.Errorf("the error is %v, want one that ends with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// gitIn runs the git command cmd, whose arguments are constant (gosec G204),
+// in dir with env added, for a test, and returns its output.
+func gitIn(t *testing.T, cmd *exec.Cmd, dir string, env ...string) string {
+	t.Helper()
+	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=A", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=A", "GIT_COMMITTER_EMAIL=a@example.com"), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %v: %s", cmd.Args, err, out)
+	}
+	return string(out)
+}
+
+// TestAMergeAskedAgainPublishesTheDecisionOnce: a merge asked again, of a pull
+// request that an earlier attempt merged, publishes the decision as the note
+// of the merge commit, byte for byte, when the forge lacks it, and leaves the
+// forge's notes as they are when it has it.
+func TestAMergeAskedAgainPublishesTheDecisionOnce(t *testing.T) {
+	ctx := t.Context()
+	remote, work, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	gitIn(t, exec.CommandContext(ctx, "git", "init", "--quiet", "--bare", "--initial-branch=main"), remote)
+	gitIn(t, exec.CommandContext(ctx, "git", "init", "--quiet"), work)
+	gitIn(t, exec.CommandContext(ctx, "git", "commit", "--quiet", "--allow-empty", "-m", "merged"), work)
+	merge := strings.TrimSpace(gitIn(t, exec.CommandContext(ctx, "git", "rev-parse", "HEAD"), work))
+	gitIn(t, exec.CommandContext(ctx, "git", "push", "--quiet", "forge", "HEAD:refs/heads/main"), work,
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=remote.forge.url", "GIT_CONFIG_VALUE_0="+remote)
+	gitIn(t, exec.CommandContext(ctx, "git", "init", "--quiet"), workspace)
+
+	a := githubStub(t, map[string]func(*http.Request) any{
+		"GET commits/abc/pulls": func(*http.Request) any {
+			return []map[string]any{{"number": 7, "state": "closed", "merged_at": "2026-01-01T00:00:00Z", "base": map[string]any{"ref": "main"}}}
+		},
+		"GET pulls/7": func(*http.Request) any { return map[string]any{"number": 7, "merged": true, "merge_commit_sha": merge} },
+	})
+	a.do.Decision = `{"id":"d1"}`
+	a.git = newGit(workspace, remote, "token", os.Environ())
+	for round := 1; round <= 2; round++ {
+		if _, err := a.merge(ctx); err != nil {
+			t.Fatalf("merge, round %d: %v", round, err)
+		}
+	}
+	if note := gitIn(t, exec.CommandContext(ctx, "git", "notes", "--ref=refs/notes/pumi", "show", "main"), remote); note != a.do.GetDecision() {
+		t.Errorf("the note of the merge commit is %q, want %q", note, a.do.GetDecision())
+	}
+	if commits := strings.TrimSpace(gitIn(t, exec.CommandContext(ctx, "git", "rev-list", "--count", "refs/notes/pumi"), remote)); commits != "1" {
+		t.Errorf("refs/notes/pumi has %s commits after the merge was asked twice, want 1", commits)
 	}
 }
