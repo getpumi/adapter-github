@@ -69,6 +69,8 @@ func (a *action) run(ctx context.Context) (proto.Message, error) {
 		return a.mergeStatus(ctx)
 	case harnessv1alpha1.ForgeAction_KIND_UPDATE:
 		return a.update(ctx)
+	case harnessv1alpha1.ForgeAction_KIND_REVIEWS:
+		return a.reviews(ctx)
 	case harnessv1alpha1.ForgeAction_KIND_UNSPECIFIED:
 	}
 	return nil, fmt.Errorf("the forge action %v is not one the adapter knows", a.do.GetKind())
