@@ -16,13 +16,14 @@ import (
 
 // client calls the REST API of one repository.
 type client struct {
+	root  string
 	base  string
 	token string
 	http  *http.Client
 }
 
 func newClient(api, repository, token string) *client {
-	return &client{base: api + "/repos/" + repository + "/", token: token, http: &http.Client{Timeout: time.Minute}}
+	return &client{root: api, base: api + "/repos/" + repository + "/", token: token, http: &http.Client{Timeout: time.Minute}}
 }
 
 // apiError is an answer of the REST API that is not a success.
@@ -82,9 +83,14 @@ func errorMessage(status int, data []byte) string {
 	return strings.Join(parts, "; ")
 }
 
-// call sends a request about the repository, with in as its JSON body when
+// call sends a request about the repository, or to the API's root for a
+// path that starts with a slash, such as /user, with in as its JSON body when
 // it is not nil, and reads a successful answer's JSON into out.
 func (c *client) call(ctx context.Context, method, path string, in, out any) error {
+	at := c.base + path
+	if strings.HasPrefix(path, "/") {
+		at = c.root + path
+	}
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -93,7 +99,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, at, body)
 	if err != nil {
 		return err
 	}
