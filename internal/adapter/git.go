@@ -109,6 +109,20 @@ func (g *gitRepo) fetchTrunk(ctx context.Context, trunk string) error {
 	return err
 }
 
+// fetchedTrunk returns the commit that the last fetch of the trunk put at
+// trunkRef, and its tree.
+func (g *gitRepo) fetchedTrunk(ctx context.Context) (commit, tree string, err error) {
+	out, err := g.run(exec.CommandContext(ctx, "git", "cat-file", "--batch-check=%(objectname) %(objecttype)"), nil, []byte(trunkRef+"\n"+trunkRef+"^{tree}\n"))
+	if err != nil {
+		return "", "", err
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], " commit") || !strings.HasSuffix(lines[1], " tree") {
+		return "", "", fmt.Errorf("the workspace's repository has no fetched trunk: %q", out)
+	}
+	return strings.TrimSuffix(lines[0], " commit"), strings.TrimSuffix(lines[1], " tree"), nil
+}
+
 // push makes the branch of the forge point at commit, whether or not it
 // descends from the branch's head.
 func (g *gitRepo) push(ctx context.Context, commit, branch string) error {

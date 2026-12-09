@@ -67,6 +67,8 @@ func (a *action) run(ctx context.Context) (proto.Message, error) {
 		return a.merge(ctx)
 	case harnessv1alpha1.ForgeAction_KIND_MERGE_STATUS:
 		return a.mergeStatus(ctx)
+	case harnessv1alpha1.ForgeAction_KIND_UPDATE:
+		return a.update(ctx)
 	case harnessv1alpha1.ForgeAction_KIND_UNSPECIFIED:
 	}
 	return nil, fmt.Errorf("the forge action %v is not one the adapter knows", a.do.GetKind())
@@ -308,4 +310,21 @@ func (a *action) mergeStatus(ctx context.Context) (proto.Message, error) {
 		return nil, err
 	}
 	return &forgev1alpha1.MergeStatus{Merged: true, Commit: p.Merge}, nil
+}
+
+// update fetches the trunk of the forge into the workspace's repository, with
+// its history and every object of its trees, not as a shallow fetch, so that
+// the runner finds the plan's base commit among its ancestors, and reports the
+// trunk's head commit and its tree. It changes nothing on the forge
+// (trunk-update UPD-002, decisions 0535 and 0538).
+func (a *action) update(ctx context.Context) (proto.Message, error) {
+	if err := a.git.fetchTrunk(ctx, a.do.GetTrunk()); err != nil {
+		return nil, err
+	}
+	commit, tree, err := a.git.fetchedTrunk(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a.logf("fetched the trunk %s at %s", a.do.GetTrunk(), commit)
+	return &forgev1alpha1.Update{TrunkCommit: commit, TrunkTree: tree}, nil
 }
