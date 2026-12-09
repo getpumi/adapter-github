@@ -1,9 +1,9 @@
 connectrpc.com/connect/v2 v2.0.2 h1:PoPDmOlhc46elsuCdKCKTxjNBb3HJlKF+s/sP2oucPw=
 connectrpc.com/connect/v2 v2.0.2/go.mod h1:N32OLrstcPUzkykFynnefFro3+xzSdOrZlK2jHmS/xo=
-getpumi.dev/pumi/api v0.0.0-20261209231817-0d0a91489489 h1:PqV00wUfadfUERhe93Y3WyZvOjK61P+pGwveYBIsJDI=
-getpumi.dev/pumi/api v0.0.0-20261209231817-0d0a91489489/go.mod h1:S91zGsvvTAKAVude5UQU4fDCwGcY8KzAQPjH0E3hf2U=
-getpumi.dev/pumi/conformance v0.0.0-20261209231817-0d0a91489489 h1:pYp0mhgo/h/nRqU70fv1lCty8RX4S504Y45UXf/aOkY=
-getpumi.dev/pumi/conformance v0.0.0-20261209231817-0d0a91489489/go.mod h1:IFSIaDxicAqD5WNJhTjJk0yfSSljaRazsjHF3wSlLQc=
+getpumi.dev/pumi/api v0.0.0-20261209234158-5d733c982bea h1:9yblTQi2G08jRtSQzCKl23wzkstn9VK4YDCIUOlX2og=
+getpumi.dev/pumi/api v0.0.0-20261209234158-5d733c982bea/go.mod h1:S91zGsvvTAKAVude5UQU4fDCwGcY8KzAQPjH0E3hf2U=
+getpumi.dev/pumi/conformance v0.0.0-20261209234158-5d733c982bea h1:BaSMBaVi68r36I4zf4bh7e+Po8hd2sIkc9Ebb5F4y3k=
+getpumi.dev/pumi/conformance v0.0.0-20261209234158-5d733c982bea/go.mod h1:IFSIaDxicAqD5WNJhTjJk0yfSSljaRazsjHF3wSlLQc=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=
