@@ -5,10 +5,14 @@ package adapter
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	forgev1alpha1 "getpumi.dev/pumi/api/gen/pumi/forge/v1alpha1"
+	harnessv1alpha1 "getpumi.dev/pumi/api/gen/pumi/harness/v1alpha1"
 )
 
 // commentStub is a forge whose pull request 7 holds the head commit and has
@@ -92,5 +96,53 @@ func TestACommentWithNoBodyFails(t *testing.T) {
 	}
 	if len(*posted) != 0 {
 		t.Errorf("posted %q, want nothing", *posted)
+	}
+}
+
+// TestABodyWhoseFirstLineIsEmptyIsRefused: the body's first line identifies
+// the comment, so a body that starts with an empty line is refused, and no
+// earlier comment that starts with one is taken for it.
+func TestABodyWhoseFirstLineIsEmptyIsRefused(t *testing.T) {
+	a, posted := commentStub(t, []map[string]any{
+		{"id": 2, "user": map[string]any{"login": "pumi-bot"}, "body": "\nOther text.", "html_url": "https://x/2"},
+	})
+	a.do.Body = "\nProposed follow-ups of the plan p"
+	_, err := a.comment(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "first line") {
+		t.Errorf("comment = %v, want an error that names the first line", err)
+	}
+	if len(*posted) != 0 {
+		t.Errorf("posted %q, want nothing", *posted)
+	}
+}
+
+// TestATokenWithoutAUserGetsAnErrorThatSaysSo: when GET /user is refused,
+// as for a GitHub App installation token, the error says that the adapter
+// needs the token's own login from GET /user, with the status.
+func TestATokenWithoutAUserGetsAnErrorThatSaysSo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/commits/abc/pulls":
+			_, _ = io.WriteString(w, `[{"number":7,"state":"open","base":{"ref":"main"}}]`)
+		case "/repos/o/r/issues/7/comments":
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"Resource not accessible by integration"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a := &action{
+		do:  &harnessv1alpha1.ForgeAction{Trunk: "main", HeadCommit: &harnessv1alpha1.Commit{Name: "abc"}, Body: "Proposed follow-ups of the plan p"},
+		api: newClient(srv.URL, "o/r", "token"), log: io.Discard,
+	}
+	_, err := a.comment(t.Context())
+	if err == nil {
+		t.Fatal("comment succeeded, want an error")
+	}
+	for _, want := range []string{"needs the login of the token's own user from GET /user", "403", "GitHub App installation token"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error %q does not hold %q", err, want)
+		}
 	}
 }

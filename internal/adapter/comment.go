@@ -6,6 +6,7 @@ package adapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,6 +34,10 @@ func (a *action) comment(ctx context.Context) (proto.Message, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, errors.New("the comment names no body")
 	}
+	first := firstLine(body)
+	if strings.TrimSpace(first) == "" {
+		return nil, errors.New("the comment's body starts with an empty line, and its first line must identify the comment")
+	}
 	p, err := a.pullOfHead(ctx)
 	if err != nil {
 		return nil, err
@@ -42,14 +47,10 @@ func (a *action) comment(ctx context.Context) (proto.Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	var me user
-	if err := a.api.callRoot(ctx, http.MethodGet, "/user", nil, &me); err != nil {
+	me, err := a.tokenUser(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if me.Login == "" {
-		return nil, errors.New("GET /user gave no login for the token's user")
-	}
-	first := firstLine(body)
 	for _, c := range listed {
 		if c.User.Login == me.Login && firstLine(c.Body) == first {
 			a.logf("the pull request #%d has the comment %d already", p.Number, c.ID)
@@ -62,6 +63,24 @@ func (a *action) comment(ctx context.Context) (proto.Message, error) {
 	}
 	a.logf("posted the comment %d on the pull request #%d", posted.ID, p.Number)
 	return &forgev1alpha1.CommentPosted{Id: strconv.FormatInt(posted.ID, 10), Url: posted.URL}, nil
+}
+
+// tokenUser returns the login of the token's own user, which GET /user
+// gives. A token that has no user of its own, such as a GitHub App
+// installation token, gets 403 there.
+func (a *action) tokenUser(ctx context.Context) (user, error) {
+	const need = "the adapter needs the login of the token's own user from GET /user"
+	var me user
+	if err := a.api.callRoot(ctx, http.MethodGet, "/user", nil, &me); err != nil {
+		if refused, ok := errors.AsType[*apiError](err); ok {
+			return user{}, fmt.Errorf("%s, which answered %d: %s; a GitHub App installation token gets 403 there", need, refused.status, refused.message)
+		}
+		return user{}, fmt.Errorf("%s: %w", need, err)
+	}
+	if me.Login == "" {
+		return user{}, errors.New(need + ", which gave no login")
+	}
+	return me, nil
 }
 
 // firstLine returns the first line of text, without a carriage return at its
