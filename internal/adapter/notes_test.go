@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	forgev1alpha1 "getpumi.dev/pumi/api/gen/pumi/forge/v1alpha1"
 )
 
 // forgeWith returns a merge action, asked again of a merged pull request whose
@@ -137,5 +139,24 @@ func TestAMergeWhoseNoteCannotBePublishedFails(t *testing.T) {
 	a.git = newGit(t.TempDir(), t.TempDir()+"/no-forge", "token", os.Environ())
 	if _, err := a.merge(t.Context()); err == nil {
 		t.Error("merge succeeded with no forge to publish the note to, want an error")
+	}
+}
+
+// TestTheMergeStatusOfAMergeThatHappenedPublishesItsDecision: the merge status
+// of a merge in doubt that happened publishes the decision that the merge's
+// document carries as the note of the merge commit, which the merge may have
+// stopped before it pushed (decision 0533).
+func TestTheMergeStatusOfAMergeThatHappenedPublishesItsDecision(t *testing.T) {
+	ctx := t.Context()
+	a, remote := forgeWith(t, "")
+	out, err := a.mergeStatus(ctx)
+	if err != nil {
+		t.Fatalf("mergeStatus: %v", err)
+	}
+	if status, ok := out.(*forgev1alpha1.MergeStatus); !ok || !status.GetMerged() {
+		t.Fatalf("mergeStatus = %v, want merged", out)
+	}
+	if got := gitIn(t, exec.CommandContext(ctx, "git", "notes", "--ref=refs/notes/pumi", "list"), remote); got == "" {
+		t.Error("the forge has no note after the merge status of a merge that happened, want the decision")
 	}
 }

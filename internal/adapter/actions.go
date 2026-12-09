@@ -287,7 +287,8 @@ func trailers(message string) []*eventsv1alpha1.MergePerformed_Trailer {
 }
 
 // mergeStatus reports whether the pull request of the head commit is merged,
-// for a merge in doubt (decision 0202).
+// for a merge in doubt (decision 0202), and publishes the decision of a merge
+// that happened (decision 0533).
 func (a *action) mergeStatus(ctx context.Context) (proto.Message, error) {
 	found, err := a.pullOfHead(ctx)
 	if err != nil {
@@ -299,6 +300,12 @@ func (a *action) mergeStatus(ctx context.Context) (proto.Message, error) {
 	}
 	if !p.Merged {
 		return &forgev1alpha1.MergeStatus{}, nil
+	}
+	// A merge in doubt may have stopped after GitHub merged and before its
+	// note was pushed, and the kernel does not merge it again, so the status
+	// publishes the decision of the merge's document (decision 0533).
+	if err := a.publishDecision(ctx, p.Merge); err != nil {
+		return nil, err
 	}
 	return &forgev1alpha1.MergeStatus{Merged: true, Commit: p.Merge}, nil
 }
