@@ -43,7 +43,7 @@ func (a *action) comment(ctx context.Context) (proto.Message, error) {
 		return nil, err
 	}
 	var me user
-	if err := a.api.call(ctx, http.MethodGet, "/user", nil, &me); err != nil {
+	if err := a.api.callRoot(ctx, http.MethodGet, "/user", nil, &me); err != nil {
 		return nil, err
 	}
 	if me.Login == "" {

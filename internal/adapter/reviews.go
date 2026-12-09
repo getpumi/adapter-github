@@ -5,7 +5,6 @@ package adapter
 
 import (
 	"context"
-	"math"
 	"strconv"
 	"strings"
 
@@ -13,17 +12,6 @@ import (
 	forgev1alpha1 "getpumi.dev/pumi/api/gen/pumi/forge/v1alpha1"
 	"google.golang.org/protobuf/proto"
 )
-
-// arrayPage is a page of a list that the REST API gives as a JSON array,
-// without a total, so that only a short page ends the list.
-type arrayPage[T any] []T
-
-func (p arrayPage[T]) list() ([]T, int) { return p, math.MaxInt }
-
-// user is the author of a review or a comment as the REST API gives it.
-type user struct {
-	Login string `json:"login"`
-}
 
 // review is a review of a pull request as the REST API gives it.
 type review struct {
